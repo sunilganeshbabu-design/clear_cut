@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClearCut – conflict-free, reality-checked briefs</title>
+<style>
+:root{--bg:#111827;--panel:#1a2336;--line:#2c3850;--tx:#e8edf5;--mute:#93a0b8;--lime:#84cc16;--pur:#8b5cf6;--red:#f87171;--amb:#fbbf24;--blu:#60a5fa}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 "Segoe UI",Calibri,system-ui,sans-serif}
+header{padding:22px 28px;border-bottom:4px solid var(--lime)}
+h1{margin:0;font-size:30px;letter-spacing:-.5px}
+header p{margin:4px 0 0;color:#d9f99d}
+main{display:grid;grid-template-columns:minmax(300px,420px) 1fr;gap:20px;padding:20px 28px;max-width:1300px;margin:auto}
+@media(max-width:860px){main{grid-template-columns:1fr;padding:14px}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+h2{margin:0 0 10px;font-size:17px;border-left:4px solid var(--lime);padding-left:10px}
+textarea,input{width:100%;background:#0e1524;color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit}
+textarea{min-height:230px;resize:vertical}
+label{display:block;font-size:12.5px;color:var(--mute);margin-top:8px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{background:var(--pur);color:#fff;border:0;border-radius:6px;padding:9px 14px;font:inherit;font-weight:600;cursor:pointer;margin:10px 8px 0 0}
+button.alt{background:transparent;border:1px solid var(--line);color:var(--tx)}
+button:focus-visible,textarea:focus-visible,input:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:600}
+.tag{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;font-weight:700;border:1px solid}
+.Confirmed{color:var(--lime)}.Unclear{color:var(--amb)}.Missing{color:var(--blu)}.Conflicting{color:var(--red)}
+.q{color:var(--mute);font-style:italic}
+.conf{border-left:3px solid var(--red);padding:6px 12px;margin:8px 0;background:#0e1524;border-radius:0 6px 6px 0}
+.conf small{color:var(--mute)}
+.verdict{padding:10px 12px;border-radius:6px;margin:6px 0;font-weight:600}
+.good{background:#1a3310;color:#bef264}.warn{background:#3a2d0a;color:var(--amb)}.bad{background:#3d1517;color:var(--red)}.unk{background:#0e1524;color:var(--mute)}
+ol{padding-left:20px;margin:0}li{margin:5px 0}
+.p1{color:var(--red);font-weight:700}.p2{color:var(--amb);font-weight:700}.p3{color:var(--blu);font-weight:700}
+#brief{min-height:300px;font-family:Consolas,monospace;font-size:13px}
+.empty{color:var(--mute)}
+</style>
+</head>
+<body>
+<header>
+  <h1>ClearCut</h1>
+  <p>From messy client conversations to one conflict-free, reality-checked brief</p>
+</header>
+
+<main>
+  <section>
+    <div class="card">
+      <h2>1. Paste the conversation</h2>
+      <label for="inp">One message per line (chat, email or call notes)</label>
+      <textarea id="inp" placeholder="Client: We need a simple website, 5 pages…"></textarea>
+      <div class="row">
+        <div><label for="bud">Budget (optional override)</label><input id="bud" type="number" min="0" placeholder="auto-detect"></div>
+        <div><label for="dl">Deadline in weeks (optional)</label><input id="dl" type="number" min="0" step="0.5" placeholder="auto-detect"></div>
+        <div><label for="rate">Cost per person-day</label><input id="rate" type="number" min="1" value="2500"></div>
+        <div><label for="team">Team size</label><input id="team" type="number" min="1" value="1"></div>
+        <div><label for="cur">Currency symbol</label><input id="cur" value="₹"></div>
+      </div>
+      <button id="go">Analyse conversation</button>
+      <button class="alt" id="sample">Load sample</button>
+      <button class="alt" id="clear">Clear</button>
+    </div>
+  </section>
+
+  <section id="out"><div class="card empty">Paste a conversation and press <b>Analyse conversation</b>, or load the sample.</div></section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = (a, b) => a === b ? `${+a.toFixed(1)}` : `${+a.toFixed(1)}–${+b.toFixed(1)}`;
+const sents = t => t.split(/(?<=[.!?])\s+|;\s*/).map(s => s.trim()).filter(Boolean);
+
+/* Rule-based estimator: feature type -> [min, max] person-days */
+const FEATS = [
+  {k:'login', n:'User login / accounts',      re:/\b(log ?in|sign ?up|sign ?in|accounts?|authentication|register)\b/i, d:[3,5]},
+  {k:'pay',   n:'Online payments',            re:/\b(payments?|checkout|stripe|razorpay|paypal|pay online)\b/i,        d:[4,8]},
+  {k:'app',   n:'Mobile app',                 re:/\b(mobile app|android|ios|iphone|app)\b/i,                           d:[20,40]},
+  {k:'admin', n:'Admin dashboard / CMS',      re:/\b(admin|dashboard|cms)\b/i,                                         d:[4,8]},
+  {k:'shop',  n:'Product catalogue / cart',   re:/\b(shop|store|catalog(ue)?|cart|inventory)\b/i,                      d:[5,10]},
+  {k:'blog',  n:'Blog',                       re:/\bblog\b/i,                                                          d:[1,3]},
+  {k:'form',  n:'Contact form',               re:/\b(contact form|enquiry|inquiry|form)\b/i,                           d:[0.5,1]},
+  {k:'seo',   n:'SEO setup',                  re:/\bseo\b/i,                                                           d:[1,3]},
+  {k:'chat',  n:'Chat / WhatsApp integration',re:/\b(live chat|whatsapp|chatbot)\b/i,                                  d:[1,3]},
+  {k:'lang',  n:'Multi-language',             re:/\b(multi-?lingual|languages?|translation)\b/i,                       d:[2,5]},
+  {k:'brand', n:'Logo / branding',            re:/\b(logo|branding)\b/i,                                               d:[1,3]},
+];
+const NEG = "\\b(no|not|without|skip|drop|remove|cancel|don'?t need|instead of)\\b[^.,;]{0,25}";
+const HEDGE = /\b(maybe|might|perhaps|possibly|not sure|later|if possible|nice to have|probably|could)\b/i;
+const HEAVY = ['login','pay','app','admin','shop'];
+
+const SAMPLE = `Client: Hi, we need a simple website for our bakery, 5 pages. Budget around ₹40k.
+Client: Should have home, menu, about and a contact form.
+Client: Also we want login so customers can save orders, and online payments.
+Client: Actually can we have 8 pages? And maybe a mobile app later.
+Client: Need it live in 2 weeks. Budget is ₹30k max.`;
+
+function parse(txt){ return txt.split(/\n+/).map(l => l.trim()).filter(Boolean).map((t, i) => ({i: i+1, t})); }
+
+let LAST = null;
+
+function analyse(){
+  const msgs = parse($('inp').value);
+  if(!msgs.length){ $('out').innerHTML = '<div class="card empty">Paste a conversation first.</div>'; return; }
+
+  const feats = {}, pages = [], money = [], dls = [], simple = [];
+
+  /* 1. Extract: every sentence is checked and kept as a source quote */
+  msgs.forEach(m => sents(m.t).forEach(s => {
+    FEATS.forEach(f => {
+      if(!f.re.test(s)) return;
+      const ng = new RegExp(NEG + f.re.source, 'i').test(s);
+      (feats[f.k] = feats[f.k] || {f, ev: []}).ev.push({i: m.i, q: s, type: ng ? 'remove' : HEDGE.test(s) ? 'hedge' : 'add'});
+    });
+    const pm = s.match(/(\d+)\s*(?:-|to)?\s*(\d+)?\s*pages?\b/i);
+    if(pm) pages.push({i: m.i, q: s, n: +(pm[2] || pm[1])});
+
+    if(/budget|spend|afford|pay|cost|price|₹|\$|€|£|\brs\b|inr|usd/i.test(s)){
+      const re = /(₹|rs\.?|inr|\$|usd|€|£)?\s?(\d[\d,]*(?:\.\d+)?)\s?(k|lakhs?|lacs?|m)?\b/gi; let x;
+      while((x = re.exec(s))){
+        const u = (x[3] || '').toLowerCase();
+        const v = parseFloat(x[2].replace(/,/g,'')) * (u === 'k' ? 1e3 : u[0] === 'l' ? 1e5 : u === 'm' ? 1e6 : 1);
+        const after = s.slice(x.index + x[0].length, x.index + x[0].length + 8);
+        if((x[1] || u || v >= 1000) && !/week|day|month|page/i.test(after)) money.push({i: m.i, q: s, v});
+      }
+    }
+    const dm = s.match(/(\d+)\s*(day|week|month)s?/i);
+    if(dm && /deadline|live|launch|ready|within|need|deliver|\bby\b|\bin\b|finish|complete|done/i.test(s)){
+      const n = +dm[1], u = dm[2].toLowerCase();
+      dls.push({i: m.i, q: s, d: n * (u === 'day' ? 1 : u === 'week' ? 5 : 22), label: `${n} ${u}${n > 1 ? 's' : ''}`});
+    }
+    if(/\b(simple|basic|small|minimal|just a)\b/i.test(s)) simple.push({i: m.i, q: s});
+  }));
+
+  /* 2. Tag status + detect conflicts */
+  const reqs = [], conf = [];
+  if(pages.length){
+    const last = pages.at(-1), first = pages[0];
+    let changed = false;
+    for(let k = 1; k < pages.length; k++) if(pages[k].n !== pages[k-1].n){
+      changed = true;
+      conf.push({t: `Page count changed: ${pages[k-1].n} → ${pages[k].n}`, b: pages[k-1], a: pages[k]});
+    }
+    reqs.push({key:'pages', name:`Website pages (${last.n})`, status: changed ? 'Conflicting' : 'Confirmed', i: last.i, q: last.q, fi: first.i, fq: first.q, d: [2 + .5*last.n, 3 + last.n]});
+  }
+  Object.values(feats).forEach(({f, ev}) => {
+    const first = ev.find(e => e.type !== 'remove') || ev[0], last = ev.at(-1);
+    const hasRm = ev.some(e => e.type === 'remove'), hasOther = ev.some(e => e.type !== 'remove');
+    let status = 'Confirmed', ex = false;
+    if(hasRm && hasOther){
+      status = 'Conflicting';
+      for(let k = 1; k < ev.length; k++) if((ev[k].type === 'remove') !== (ev[k-1].type === 'remove')){
+        conf.push({t: `"${f.n}" was ${ev[k].type === 'remove' ? 'added then removed' : 'removed then re-added'}`, b: ev[k-1], a: ev[k]}); break;
+      }
+    } else if(hasRm){ ex = true; }
+    else if(last.type === 'hedge') status = 'Unclear';
+    reqs.push({key: f.k, name: (ex ? 'Excluded: ' : '') + f.n, status, ex, i: last.i, q: last.q, fi: first.i, fq: first.q, d: f.d});
+  });
+
+  if(simple.length){
+    const s0 = simple[0], heavy = reqs.filter(r => HEAVY.includes(r.key) && !r.ex && r.fi > s0.i);
+    if(heavy.length) conf.push({t: `"Simple" scope expanded: ${heavy.map(h => h.name).join(', ')} added later`, b: s0, a: {i: heavy[0].fi, q: heavy[0].fq}});
+  }
+  for(let k = 1; k < money.length; k++) if(money[k].v !== money[k-1].v) conf.push({t: `Budget changed: ${money[k-1].v} → ${money[k].v}`, b: money[k-1], a: money[k]});
+  for(let k = 1; k < dls.length; k++) if(dls[k].d !== dls[k-1].d) conf.push({t: `Deadline changed: ${dls[k-1].label} → ${dls[k].label}`, b: dls[k-1], a: dls[k]});
+
+  /* Missing information */
+  const all = msgs.map(m => m.t).join(' ');
+  const miss = [];
+  if(!money.length && !$('bud').value) miss.push('Budget');
+  if(!dls.length && !$('dl').value) miss.push('Deadline');
+  if(!pages.length) miss.push('Page list / sitemap');
+  if(!/content|copy|text|photos?|images?|pictures?/i.test(all)) miss.push('Content and images (who provides them?)');
+  if(!/domain|hosting|host/i.test(all)) miss.push('Domain and hosting');
+  if(!/audience|customers?|users?|target/i.test(all)) miss.push('Target audience');
+  miss.forEach(n => reqs.push({key:'missing', name:n, status:'Missing'}));
+
+  /* 3. Timeline: when scope grew, and by how much */
+  const ev = [];
+  reqs.filter(r => r.fi && !r.ex && r.key !== 'pages').forEach(r => ev.push({i: r.fi, label: '+ ' + r.name, d: r.d}));
+  if(pages.length){
+    ev.push({i: pages[0].i, label: `+ ${pages[0].n} pages`, d: [2 + .5*pages[0].n, 3 + pages[0].n]});
+    for(let k = 1; k < pages.length; k++){
+      const dd = pages[k].n - pages[k-1].n, x = .5*dd, y = dd;
+      if(dd) ev.push({i: pages[k].i, label: `Pages ${pages[k-1].n} → ${pages[k].n}`, d: [Math.min(x,y), Math.max(x,y)]});
+    }
+  }
+  ev.sort((a, b) => a.i - b.i);
+  let cMin = 0, cMax = 0;
+  ev.forEach(e => { cMin += e.d[0]; cMax += e.d[1]; e.cMin = cMin; e.cMax = cMax; });
+
+  /* 4. Reality check */
+  const rate = +$('rate').value || 2500, team = Math.max(1, +$('team').value || 1), cur = $('cur').value || '₹';
+  const budget = $('bud').value ? +$('bud').value : (money.at(-1) || {}).v;
+  const dlDays = $('dl').value ? +$('dl').value * 5 : (dls.at(-1) || {}).d;
+  const work = reqs.filter(r => r.d && !r.ex);
+  const sum = (arr, i) => arr.reduce((t, r) => t + r.d[i], 0);
+  const tMin = sum(work, 0), tMax = sum(work, 1);
+  const conf0 = work.filter(r => r.status === 'Confirmed');
+  const cOMin = sum(conf0, 0), cOMax = sum(conf0, 1);
+  const fits = tm => (!budget || tm * rate <= budget) && (!dlDays || tm / team <= dlDays);
+  let bv = {c:'unk', m:'No budget found.'}, dv = {c:'unk', m:'No deadline found.'};
+  if(budget) bv = tMin * rate > budget ? {c:'bad', m:`Budget ${cur}${budget.toLocaleString()} is below even the minimum estimate (${cur}${Math.round(tMin*rate).toLocaleString()}).`}
+    : tMax * rate > budget ? {c:'warn', m:`Budget ${cur}${budget.toLocaleString()} only covers the low end of the estimate.`}
+    : {c:'good', m:`Budget ${cur}${budget.toLocaleString()} covers the full estimate.`};
+  if(dlDays) dv = tMin / team > dlDays ? {c:'bad', m:`Deadline of ${dlDays} working days is shorter than the minimum effort (${fmt(tMin/team, tMin/team)} days).`}
+    : tMax / team > dlDays ? {c:'warn', m:`Deadline of ${dlDays} working days is tight; only the low estimate fits.`}
+    : {c:'good', m:`Deadline of ${dlDays} working days fits the estimate.`};
+  let cuts = [], nMin = tMin, nMax = tMax;
+  if((budget || dlDays) && !fits(tMax)){
+    for(const r of [...work].filter(r => r.key !== 'pages').sort((a, b) => b.d[1] - a.d[1])){
+      if(fits(nMax)) break;
+      cuts.push(r.name); nMin -= r.d[0]; nMax -= r.d[1];
+    }
+  }
+  const reality = {rate, team, cur, budget, dlDays, tMin, tMax, cOMin, cOMax, bv, dv, cuts, nMin, nMax, fitsAfter: fits(nMax)};
+
+  /* 5. Ranked client questions: conflicts first */
+  const qs = [];
+  conf.forEach(c => qs.push({p:1, q: `${c.t}. Earlier (msg ${c.b.i}): "${c.b.q}" Later (msg ${c.a.i}): "${c.a.q}" Which is final?`}));
+  if(bv.c === 'bad' || bv.c === 'warn') qs.push({p:1, q:`The full scope needs about ${cur}${Math.round(tMin*rate).toLocaleString()}–${Math.round(tMax*rate).toLocaleString()}. Should we raise the budget or cut scope?`});
+  if(dv.c === 'bad' || dv.c === 'warn') qs.push({p:1, q:`This scope needs about ${fmt(tMin/team, tMax/team)} working days. Can the deadline move, or should we cut scope?`});
+  reqs.filter(r => r.status === 'Unclear').forEach(r => qs.push({p:2, q:`Is "${r.name}" part of this release or a later phase? (msg ${r.i}: "${r.q}")`}));
+  miss.forEach(n => qs.push({p: /Budget|Deadline/.test(n) ? 1 : 3, q: `What is the ${n.replace(/ \(.*\)/, '').toLowerCase()}?`}));
+  qs.sort((a, b) => a.p - b.p);
+
+  LAST = {reqs, conf, ev, reality, qs, msgs};
+  render();
+}
+
+function render(){
+  const {reqs, conf, ev, reality: R, qs} = LAST;
+  const rows = reqs.map(r => `<tr><td>${esc(r.name)}</td><td><span class="tag ${r.status}">${r.status}</span></td><td class="q">${r.q ? `msg ${r.i}: "${esc(r.q)}"` : 'Not mentioned anywhere'}</td></tr>`).join('');
+  const confHtml = conf.length ? conf.map(c => `<div class="conf"><b>${esc(c.t)}</b><br><small>Before (msg ${c.b.i}):</small> "${esc(c.b.q)}"<br><small>After (msg ${c.a.i}):</small> "${esc(c.a.q)}"</div>`).join('') : '<p class="empty">No contradictions found.</p>';
+  const tl = ev.length ? `<table><tr><th>Msg</th><th>Change</th><th>Effort (days)</th><th>Running total</th></tr>${ev.map(e => `<tr><td>${e.i}</td><td>${esc(e.label)}</td><td>${e.d[0] < 0 || e.d[1] < 0 ? '' : '+'}${fmt(e.d[0], e.d[1])}</td><td>${fmt(e.cMin, e.cMax)}</td></tr>`).join('')}</table>` : '<p class="empty">No scope items detected.</p>';
+  const money = n => R.cur + Math.round(n).toLocaleString();
+  const rc = `<p>Estimated effort: <b>${fmt(R.tMin, R.tMax)} person-days</b> (confirmed items only: ${fmt(R.cOMin, R.cOMax)}) at ${money(R.rate)}/day = <b>${money(R.tMin*R.rate)}–${money(R.tMax*R.rate)}</b></p>
+    <div class="verdict ${R.bv.c}">Budget: ${esc(R.bv.m)}</div><div class="verdict ${R.dv.c}">Deadline: ${esc(R.dv.m)}</div>
+    ${R.cuts.length ? `<p><b>Suggested cut to fit:</b> defer ${esc(R.cuts.join(', '))}. New estimate ${fmt(R.nMin, R.nMax)} days${R.fitsAfter ? ' fits.' : ', still not a fit; budget or deadline must change.'}</p>` : ''}
+    <p class="empty">Estimates come from a transparent feature-type table in the code (FEATS). Edit it to match your team.</p>`;
+  const qHtml = `<ol>${qs.map(q => `<li><span class="p${q.p}">P${q.p}</span> ${esc(q.q)}</li>`).join('')}</ol>`;
+
+  $('out').innerHTML = `
+    <div class="card"><h2>2. Requirements</h2><div style="overflow-x:auto"><table><tr><th>Requirement</th><th>Status</th><th>Source quote</th></tr>${rows}</table></div></div>
+    <div class="card"><h2>3. Conflict detector</h2>${confHtml}</div>
+    <div class="card"><h2>4. Scope-change timeline</h2><div style="overflow-x:auto">${tl}</div></div>
+    <div class="card"><h2>5. Reality check</h2>${rc}</div>
+    <div class="card"><h2>6. Questions for the client</h2>${qs.length ? qHtml : '<p class="empty">Nothing blocking.</p>'}</div>
+    <div class="card"><h2>7. Editable brief</h2>
+      <textarea id="brief"></textarea>
+      <button id="copy">Copy</button><button class="alt" id="dlmd">Download .md</button></div>`;
+  $('brief').value = toMarkdown();
+  $('copy').onclick = () => { const b = $('brief'); b.select();
+    (navigator.clipboard ? navigator.clipboard.writeText(b.value) : Promise.reject()).catch(() => document.execCommand('copy')); $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy', 1500); };
+  $('dlmd').onclick = () => { const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([$('brief').value], {type:'text/markdown'})); a.download = 'clearcut-brief.md'; a.click(); };
+}
+
+function toMarkdown(){
+  const {reqs, conf, ev, reality: R, qs} = LAST, m = n => R.cur + Math.round(n).toLocaleString();
+  let o = `# Project brief\n\n_Generated by ClearCut from ${LAST.msgs.length} messages._\n\n## Requirements\n\n| Requirement | Status | Source |\n|---|---|---|\n`;
+  reqs.forEach(r => o += `| ${r.name} | ${r.status} | ${r.q ? `msg ${r.i}: "${r.q.replace(/\|/g, '/')}"` : 'not mentioned'} |\n`);
+  o += `\n## Conflicts and scope changes\n\n`;
+  o += conf.length ? conf.map(c => `- **${c.t}**\n  - Before (msg ${c.b.i}): "${c.b.q}"\n  - After (msg ${c.a.i}): "${c.a.q}"`).join('\n') : '- None found';
+  o += `\n\n## Scope-change timeline\n\n` + (ev.length ? ev.map(e => `- msg ${e.i}: ${e.label} (${fmt(e.d[0], e.d[1])} days), running total ${fmt(e.cMin, e.cMax)} days`).join('\n') : '- None');
+  o += `\n\n## Reality check\n\n- Effort: ${fmt(R.tMin, R.tMax)} person-days (${m(R.tMin*R.rate)}–${m(R.tMax*R.rate)})\n- Budget: ${R.bv.m}\n- Deadline: ${R.dv.m}\n`;
+  if(R.cuts.length) o += `- Suggested cut: defer ${R.cuts.join(', ')}\n`;
+  o += `\n## Questions for the client (ranked)\n\n` + qs.map((q, i) => `${i+1}. [P${q.p}] ${q.q}`).join('\n') + '\n';
+  return o;
+}
+
+$('go').onclick = analyse;
+$('sample').onclick = () => { $('inp').value = SAMPLE; analyse(); };
+$('clear').onclick = () => { $('inp').value = ''; $('out').innerHTML = '<div class="card empty">Paste a conversation and press <b>Analyse conversation</b>.</div>'; };
+</script>
+</body>
+</html>
